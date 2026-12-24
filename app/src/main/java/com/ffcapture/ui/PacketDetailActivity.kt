@@ -1,5 +1,7 @@
 package com.ffcapture.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -13,8 +15,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.ffcapture.R
 import com.ffcapture.databinding.ActivityPacketDetailBinding
-import com.ffcapture.decoder.PacketBuilder
-import com.ffcapture.decoder.toHexString
 import com.ffcapture.model.CaptureRepository
 import com.ffcapture.model.Constants
 import com.google.gson.GsonBuilder
@@ -33,10 +33,12 @@ class PacketDetailActivity : AppCompatActivity() {
         setSupportActionBar(binding.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
 
-        // Load packet from repository by seq
         val seq = intent.getIntExtra("packet_seq", -1)
         val pkt = CaptureRepository.getAll().find { it.seq == seq }
-        if (pkt == null) { finish(); return }
+        if (pkt == null) {
+            finish()
+            return
+        }
 
         vm.loadPacket(pkt)
         supportActionBar?.title = "${pkt.channel} #${pkt.seq}"
@@ -45,31 +47,26 @@ class PacketDetailActivity : AppCompatActivity() {
         observeViewModel()
         setupSendPanel()
 
-        // Populate static views
-        binding.tvChannel.text   = pkt.channel
+        binding.tvChannel.text = pkt.channel
         binding.tvDirection.text = pkt.direction
-        binding.tvType.text      = pkt.type
-        binding.tvMsgName.text   = pkt.msgName ?: pkt.url ?: "-"
+        binding.tvType.text = pkt.type
+        binding.tvMsgName.text = pkt.msgName ?: pkt.url ?: "-"
         binding.tvTimestamp.text = pkt.timestamp
-        binding.tvLength.text    = "${pkt.length} bytes"
-        binding.tvAesUsed.text   = pkt.aesUsed ?: "none"
+        binding.tvLength.text = "${pkt.length} bytes"
+        binding.tvAesUsed.text = pkt.aesUsed ?: "none"
 
-        // Raw hex (formatted 16 per line)
         binding.tvRawHex.text = formatHex(pkt.rawHex)
 
-        // Decrypted hex
         if (pkt.decryptedHex != null) {
             binding.cardDecrypted.visibility = View.VISIBLE
             binding.tvDecryptedHex.text = formatHex(pkt.decryptedHex)
         }
 
-        // Protobuf JSON
         if (pkt.protobufFlat != null) {
             binding.cardProtobuf.visibility = View.VISIBLE
             binding.tvProtobuf.text = gson.toJson(pkt.protobufFlat)
         }
 
-        // Deep scan
         if (!pkt.deepScan.isNullOrEmpty()) {
             binding.cardDeepScan.visibility = View.VISIBLE
             val sb = StringBuilder()
@@ -82,7 +79,6 @@ class PacketDetailActivity : AppCompatActivity() {
         }
     }
 
-    // ─────────────────────────────────────────────────────────
     private fun setupFieldsRecycler() {
         fieldsAdapter = RawFieldAdapter { index, newValue ->
             vm.updateField(index, newValue)
@@ -99,8 +95,9 @@ class PacketDetailActivity : AppCompatActivity() {
             fieldsAdapter.submitList(fields.toList())
         }
         vm.rebuiltHex.observe(this) { hex ->
-            if (hex.isNotEmpty())
+            if (hex.isNotEmpty()) {
                 binding.etRawEdit.setText(formatHex(hex))
+            }
         }
         vm.sendResult.observe(this) { msg ->
             msg?.let {
@@ -115,18 +112,12 @@ class PacketDetailActivity : AppCompatActivity() {
     }
 
     private fun setupSendPanel() {
-        // Target host / port pre-fill from packet channel
         val pkt = vm.packet.value
-        vm.targetHost = when (pkt?.channel) {
-            "HTTP" -> Constants.HOST_CLIENT
-            "TCP"  -> Constants.HOST_CLIENT
-            "UDP"  -> Constants.HOST_CLIENT
-            else   -> Constants.HOST_CLIENT
-        }
+        vm.targetHost = Constants.HOST_CLIENT
         vm.targetPort = when (pkt?.channel) {
-            "UDP"  -> Constants.UDP_MATCH_PORT
-            "TCP"  -> Constants.TCP_ONLINE_PORT
-            else   -> Constants.HTTP_PORT
+            "UDP" -> Constants.UDP_MATCH_PORT
+            "TCP" -> Constants.TCP_ONLINE_PORT
+            else -> Constants.HTTP_PORT
         }
 
         binding.etTargetHost.setText(vm.targetHost)
@@ -137,7 +128,6 @@ class PacketDetailActivity : AppCompatActivity() {
         binding.etTargetPort.addTextChangedListener(tw { vm.targetPort = it.toIntOrNull() ?: vm.targetPort })
         binding.switchEncrypt.setOnCheckedChangeListener { _, c -> vm.encryptWithSession = c }
 
-        // Sync raw edit box → vm
         binding.etRawEdit.addTextChangedListener(tw { hex ->
             vm.setRawHex(hex.replace(" ", "").replace("\n", ""))
         })
@@ -146,7 +136,6 @@ class PacketDetailActivity : AppCompatActivity() {
         binding.btnSendTcp.setOnClickListener { vm.sendPacket(isUdp = false) }
     }
 
-    // ─────────────────────────────────────────────────────────
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.detail_menu, menu)
         return true
@@ -154,13 +143,16 @@ class PacketDetailActivity : AppCompatActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when (item.itemId) {
-            android.R.id.home -> { finish(); true }
+            android.R.id.home -> {
+                finish()
+                true
+            }
             R.id.menu_copy_json -> {
                 val pkt = CaptureRepository.getAll()
                     .find { it.seq == (vm.packet.value?.seq ?: -1) }
                 val json = gson.toJson(pkt)
-                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("packet", json))
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("packet", json))
                 Toast.makeText(this, "Copied JSON", Toast.LENGTH_SHORT).show()
                 true
             }
@@ -176,10 +168,10 @@ class PacketDetailActivity : AppCompatActivity() {
         val clean = hex.replace(" ", "").replace("\n", "")
         return clean.chunked(2).chunked(16).joinToString("\n") { row ->
             row.joinToString(" ") + "  |  " +
-            row.map { h ->
-                val c = h.toIntOrNull(16)?.toChar() ?: '.'
-                if (c.code in 32..126) c else '.'
-            }.joinToString("")
+                row.map { h ->
+                    val c = h.toIntOrNull(16)?.toChar() ?: '.'
+                    if (c.code in 32..126) c else '.'
+                }.joinToString("")
         }
     }
 
