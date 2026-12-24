@@ -37,20 +37,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/**
- * Android VPN-based packet capture service.
- *
- * Uses VpnService to create a TUN interface. All IP packets from allowed
- * apps (Free Fire) are routed through this service. We read raw IP packets,
- * identify TCP/UDP flows, decode payloads using the FF AES+Protobuf logic,
- * and forward them to the real destination while storing decoded packets in
- * CaptureRepository.
- *
- * Architecture:
- *   TUN fd  ──read──▶  IP parser  ──▶  TCP/UDP forwarder  ──▶  real server
- *                           │
- *                           └──▶  PacketDecoder  ──▶  CaptureRepository
- */
 class CaptureVpnService : VpnService() {
 
     companion object {
@@ -71,12 +57,10 @@ class CaptureVpnService : VpnService() {
     private var vpnJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // Active TCP/UDP connections tracked by 5-tuple
     private val tcpSessions = mutableMapOf<String, TcpSession>()
     private val udpSessions = mutableMapOf<String, UdpSession>()
     private val sessionLock = Any()
 
-    // ─────────────────────────────────────────────────────────
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
@@ -95,9 +79,6 @@ class CaptureVpnService : VpnService() {
         super.onDestroy()
     }
 
-    // ─────────────────────────────────────────────────────────
-    // VPN setup
-    // ─────────────────────────────────────────────────────────
     private fun startCapture() {
         if (isRunning) return
         isRunning = true
@@ -110,7 +91,6 @@ class CaptureVpnService : VpnService() {
                 .addDnsServer(VPN_DNS)
                 .setMtu(1500)
 
-            // Restrict to Free Fire packages only
             listOf(
                 "com.dts.freefireth",
                 "com.dts.freefiremax"
@@ -118,14 +98,12 @@ class CaptureVpnService : VpnService() {
                 try {
                     builder.addAllowedApplication(pkg)
                 } catch (_: Exception) {
-                    /* package not installed */
                 }
             }
 
             vpnInterface = builder.establish()
             Log.i(TAG, "VPN interface established")
 
-            // Launch packet read loop
             vpnJob = scope.launch { packetLoop() }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start VPN: ${e.message}")
@@ -152,9 +130,6 @@ class CaptureVpnService : VpnService() {
         Log.i(TAG, "VPN stopped")
     }
 
-    // ─────────────────────────────────────────────────────────
-    // Main packet loop — reads raw IP packets from TUN fd
-    // ─────────────────────────────────────────────────────────
     private suspend fun packetLoop() = withContext(Dispatchers.IO) {
         val fd = vpnInterface?.fileDescriptor ?: return@withContext
         val input = FileInputStream(fd)
@@ -178,13 +153,10 @@ class CaptureVpnService : VpnService() {
         }
     }
 
-    // ─────────────────────────────────────────────────────────
-    // IP packet parsing (IPv4 only)
-    // ─────────────────────────────────────────────────────────
     private fun processIpPacket(packet: ByteArray, output: FileOutputStream) {
         if (packet.size < 20) return
         val version = (packet[0].toInt() and 0xFF) ushr 4
-        if (version != 4) return // IPv6 not handled
+        if (version != 4) return
 
         val ihl = (packet[0].toInt() and 0x0F) * 4
         val proto = packet[9].toInt() and 0xFF
@@ -197,9 +169,6 @@ class CaptureVpnService : VpnService() {
         }
     }
 
-    // ─────────────────────────────────────────────────────────
-    // TCP handling
-    // ─────────────────────────────────────────────────────────
     private fun handleTcp(
         packet: ByteArray,
         ihl: Int,
@@ -216,18 +185,13 @@ class CaptureVpnService : VpnService() {
         if (payload.isEmpty()) return
 
         val dstIpStr = dstIp.joinToString(".") { (it.toInt() and 0xFF).toString() }
-        val key = "${srcIp.toHexString()}:$srcPort-${dstIp.toHexString()}:$dstPort"
-
         val channel = when (dstPort) {
             Constants.TCP_ONLINE_PORT -> "TCP-online"
             Constants.TCP_CHAT_PORT -> "TCP-chat"
             else -> "TCP-$dstPort"
         }
 
-        // Decode the payload
         scope.launch { decodeTcpPayload(payload, channel, "C2S") }
-
-        // Forward to real server
         scope.launch {
             forwardTcp(dstIpStr, dstPort, payload, channel, output, packet, ihl, srcIp, srcPort)
         }
@@ -241,7 +205,6 @@ class CaptureVpnService : VpnService() {
             val isMajorLogin = channel == "TCP-online" && ptype == "0101"
             val dec = PacketDecoder.decode(payload, isMajorLogin)
 
-            // Check for session key in MajorLogin response
             if (isMajorLogin && dec.protobufFlat != null) {
                 extractSessionKey(dec.protobufFlat)
             }
@@ -263,9 +226,6 @@ class CaptureVpnService : VpnService() {
         }
     }
 
-    // ─────────────────────────────────────────────────────────
-    // UDP handling
-    // ─────────────────────────────────────────────────────────
     private fun handleUdp(
         packet: ByteArray,
         ihl: Int,
@@ -308,11 +268,7 @@ class CaptureVpnService : VpnService() {
         }
     }
 
-    // ─────────────────────────────────────────────────────────
-    // Session key extraction from MajorLogin response
-    // ─────────────────────────────────────────────────────────
     private fun extractSessionKey(flat: Map<String, Any>) {
-        // Session key is typically field 3 (key) and field 4 (iv) in bytes
         val keyHex = flat["f3_bytes"] as? String ?: return
         val ivHex = flat["f4_bytes"] as? String ?: flat["f3_bytes"] as? String ?: return
         if (keyHex.length != 32 || ivHex.length != 32) return
@@ -328,12 +284,9 @@ class CaptureVpnService : VpnService() {
             ivHex = ivHex.uppercase()
         )
         CaptureRepository.addSessionKey(sk)
-        Log.i(TAG, "🔑 Session key captured: ${keyHex.uppercase()}")
+        Log.i(TAG, "Session key captured: ${keyHex.uppercase()}")
     }
 
-    // ─────────────────────────────────────────────────────────
-    // Simple TCP/UDP forwarders (protect() bypasses the VPN)
-    // ─────────────────────────────────────────────────────────
     private suspend fun forwardTcp(
         dstIp: String,
         dstPort: Int,
@@ -355,9 +308,7 @@ class CaptureVpnService : VpnService() {
             if (len > 0) {
                 buf.flip()
                 val resp = ByteArray(len).also { buf.get(it) }
-                // Decode S2C
                 scope.launch { decodeTcpPayload(resp, channel, "S2C") }
-                // Write response back through TUN (simplified — real impl needs IP header rebuild)
             }
             ch.close()
         } catch (_: Exception) {
@@ -391,9 +342,6 @@ class CaptureVpnService : VpnService() {
         }
     }
 
-    // ─────────────────────────────────────────────────────────
-    // Notification
-    // ─────────────────────────────────────────────────────────
     private fun buildNotification(): Notification {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -420,11 +368,9 @@ class CaptureVpnService : VpnService() {
             .build()
     }
 
-    // ─────────────────────────────────────────────────────────
     private fun readUShort(buf: ByteArray, offset: Int): Int =
         ((buf[offset].toInt() and 0xFF) shl 8) or (buf[offset + 1].toInt() and 0xFF)
 
-    // Simple session holders (extend for full stateful tracking)
     inner class TcpSession {
         fun close() {}
     }
