@@ -8,13 +8,6 @@ import androidx.appcompat.app.AppCompatActivity
 import com.ffcapture.databinding.ActivityVarintToolBinding
 import com.ffcapture.decoder.PacketBuilder
 
-/**
- * Standalone Varint / ZigZag calculator:
- *
- *  • Encode: decimal / hex → varint bytes, zigzag bytes
- *  • Decode: hex bytes → decoded varint value
- *  • Build mark_info packet interactively
- */
 class VarintToolActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityVarintToolBinding
@@ -27,11 +20,9 @@ class VarintToolActivity : AppCompatActivity() {
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         title = "Varint / ZigZag Tool"
 
-        // ── Encode section ──
         b.etEncodeInput.addTextChangedListener(tw { compute() })
         b.btnEncodeVarint.setOnClickListener { compute() }
 
-        // ── Decode section ──
         b.btnDecodeVarint.setOnClickListener {
             try {
                 val hex = b.etDecodeHex.text.toString().replace(" ", "")
@@ -47,7 +38,6 @@ class VarintToolActivity : AppCompatActivity() {
             }
         }
 
-        // ── mark_info builder ──
         b.btnBuildMark.setOnClickListener { buildMarkInfo() }
     }
 
@@ -97,7 +87,6 @@ class VarintToolActivity : AppCompatActivity() {
             )
             val payload = PacketBuilder.buildMarkInfo(ownerId.toInt(), listOf(mark))
 
-            // Optionally serialize with header
             val seq = b.etMarkSeq.text.toString().toIntOrNull() ?: 0
             val flags = b.etMarkFlags.text.toString().toIntOrNull() ?: 0
             val full = PacketBuilder.serializePacket(seq, 970, 0, flags, payload)
