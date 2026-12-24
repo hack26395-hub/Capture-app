@@ -18,15 +18,21 @@ import com.ffcapture.model.CaptureRepository
 import com.ffcapture.model.Constants
 import com.ffcapture.model.SessionKey
 import com.ffcapture.ui.MainActivity
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
+import java.nio.channels.SocketChannel
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -50,10 +56,10 @@ class CaptureVpnService : VpnService() {
     companion object {
         private const val TAG = "FFCaptureVPN"
         const val ACTION_START = "com.ffcapture.START_VPN"
-        const val ACTION_STOP  = "com.ffcapture.STOP_VPN"
-        private const val VPN_ADDRESS   = "10.0.0.2"
-        private const val VPN_ROUTE     = "0.0.0.0"
-        private const val VPN_DNS       = "8.8.8.8"
+        const val ACTION_STOP = "com.ffcapture.STOP_VPN"
+        private const val VPN_ADDRESS = "10.0.0.2"
+        private const val VPN_ROUTE = "0.0.0.0"
+        private const val VPN_DNS = "8.8.8.8"
         private val ts = DateTimeFormatter
             .ofPattern("HH:mm:ss.SSS")
             .withZone(ZoneId.systemDefault())
@@ -74,7 +80,8 @@ class CaptureVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopCapture(); return START_NOT_STICKY
+                stopCapture()
+                return START_NOT_STICKY
             }
         }
         startForeground(Constants.NOTIFICATION_ID, buildNotification())
@@ -108,8 +115,11 @@ class CaptureVpnService : VpnService() {
                 "com.dts.freefireth",
                 "com.dts.freefiremax"
             ).forEach { pkg ->
-                try { builder.addAllowedApplication(pkg) }
-                catch (_: Exception) { /* package not installed */ }
+                try {
+                    builder.addAllowedApplication(pkg)
+                } catch (_: Exception) {
+                    /* package not installed */
+                }
             }
 
             vpnInterface = builder.establish()
@@ -126,7 +136,10 @@ class CaptureVpnService : VpnService() {
     private fun stopCapture() {
         isRunning = false
         vpnJob?.cancel()
-        try { vpnInterface?.close() } catch (_: Exception) {}
+        try {
+            vpnInterface?.close()
+        } catch (_: Exception) {
+        }
         vpnInterface = null
         synchronized(sessionLock) {
             tcpSessions.values.forEach { it.close() }
@@ -144,7 +157,7 @@ class CaptureVpnService : VpnService() {
     // ─────────────────────────────────────────────────────────
     private suspend fun packetLoop() = withContext(Dispatchers.IO) {
         val fd = vpnInterface?.fileDescriptor ?: return@withContext
-        val input  = FileInputStream(fd)
+        val input = FileInputStream(fd)
         val output = FileOutputStream(fd)
         val buf = ByteBuffer.allocate(32768)
 
@@ -152,7 +165,10 @@ class CaptureVpnService : VpnService() {
             try {
                 buf.clear()
                 val len = input.channel.read(buf)
-                if (len <= 0) { delay(1); continue }
+                if (len <= 0) {
+                    delay(1)
+                    continue
+                }
                 buf.flip()
                 val packet = ByteArray(len).also { buf.get(it) }
                 processIpPacket(packet, output)
@@ -168,15 +184,15 @@ class CaptureVpnService : VpnService() {
     private fun processIpPacket(packet: ByteArray, output: FileOutputStream) {
         if (packet.size < 20) return
         val version = (packet[0].toInt() and 0xFF) ushr 4
-        if (version != 4) return                       // IPv6 not handled
+        if (version != 4) return // IPv6 not handled
 
-        val ihl     = (packet[0].toInt() and 0x0F) * 4
-        val proto   = packet[9].toInt() and 0xFF
-        val srcIp   = packet.copyOfRange(12, 16)
-        val dstIp   = packet.copyOfRange(16, 20)
+        val ihl = (packet[0].toInt() and 0x0F) * 4
+        val proto = packet[9].toInt() and 0xFF
+        val srcIp = packet.copyOfRange(12, 16)
+        val dstIp = packet.copyOfRange(16, 20)
 
         when (proto) {
-            6  -> handleTcp(packet, ihl, srcIp, dstIp, output)
+            6 -> handleTcp(packet, ihl, srcIp, dstIp, output)
             17 -> handleUdp(packet, ihl, srcIp, dstIp, output)
         }
     }
@@ -185,8 +201,10 @@ class CaptureVpnService : VpnService() {
     // TCP handling
     // ─────────────────────────────────────────────────────────
     private fun handleTcp(
-        packet: ByteArray, ihl: Int,
-        srcIp: ByteArray, dstIp: ByteArray,
+        packet: ByteArray,
+        ihl: Int,
+        srcIp: ByteArray,
+        dstIp: ByteArray,
         output: FileOutputStream
     ) {
         if (packet.size < ihl + 20) return
@@ -202,8 +220,8 @@ class CaptureVpnService : VpnService() {
 
         val channel = when (dstPort) {
             Constants.TCP_ONLINE_PORT -> "TCP-online"
-            Constants.TCP_CHAT_PORT   -> "TCP-chat"
-            else                      -> "TCP-$dstPort"
+            Constants.TCP_CHAT_PORT -> "TCP-chat"
+            else -> "TCP-$dstPort"
         }
 
         // Decode the payload
@@ -229,15 +247,15 @@ class CaptureVpnService : VpnService() {
             }
 
             val p = CaptureRepository.makePacket(
-                channel       = Constants.CHANNEL_TCP,
-                direction     = direction,
-                type          = ptype,
-                rawHex        = payload.toHexString(),
-                aesUsed       = dec.aesUsed,
-                decryptedHex  = dec.plainHex,
-                protobufFlat  = dec.protobufFlat,
-                protobufTree  = dec.protobufTree,
-                deepScan      = dec.deepScan.ifEmpty { null }
+                channel = Constants.CHANNEL_TCP,
+                direction = direction,
+                type = ptype,
+                rawHex = payload.toHexString(),
+                aesUsed = dec.aesUsed,
+                decryptedHex = dec.plainHex,
+                protobufFlat = dec.protobufFlat,
+                protobufTree = dec.protobufTree,
+                deepScan = dec.deepScan.ifEmpty { null }
             )
             CaptureRepository.addPacket(p)
         } catch (e: Exception) {
@@ -249,8 +267,10 @@ class CaptureVpnService : VpnService() {
     // UDP handling
     // ─────────────────────────────────────────────────────────
     private fun handleUdp(
-        packet: ByteArray, ihl: Int,
-        srcIp: ByteArray, dstIp: ByteArray,
+        packet: ByteArray,
+        ihl: Int,
+        srcIp: ByteArray,
+        dstIp: ByteArray,
         output: FileOutputStream
     ) {
         if (packet.size < ihl + 8) return
@@ -267,20 +287,20 @@ class CaptureVpnService : VpnService() {
 
     private suspend fun decodeUdpPayload(payload: ByteArray, dstPort: Int) {
         try {
-            val msgId   = PacketDecoder.parseUdpMsgId(payload) ?: return
+            val msgId = PacketDecoder.parseUdpMsgId(payload) ?: return
             val msgName = MessageIds.getName(msgId)
-            val dec     = PacketDecoder.decode(payload)
+            val dec = PacketDecoder.decode(payload)
             val p = CaptureRepository.makePacket(
-                channel       = Constants.CHANNEL_UDP,
-                direction     = "C2S",
-                type          = msgId.toString(16).padStart(4, '0'),
-                msgName       = msgName,
-                rawHex        = payload.toHexString(),
-                aesUsed       = dec.aesUsed,
-                decryptedHex  = dec.plainHex,
-                protobufFlat  = dec.protobufFlat,
-                protobufTree  = dec.protobufTree,
-                deepScan      = dec.deepScan.ifEmpty { null }
+                channel = Constants.CHANNEL_UDP,
+                direction = "C2S",
+                type = msgId.toString(16).padStart(4, '0'),
+                msgName = msgName,
+                rawHex = payload.toHexString(),
+                aesUsed = dec.aesUsed,
+                decryptedHex = dec.plainHex,
+                protobufFlat = dec.protobufFlat,
+                protobufTree = dec.protobufTree,
+                deepScan = dec.deepScan.ifEmpty { null }
             )
             CaptureRepository.addPacket(p)
         } catch (e: Exception) {
@@ -294,18 +314,18 @@ class CaptureVpnService : VpnService() {
     private fun extractSessionKey(flat: Map<String, Any>) {
         // Session key is typically field 3 (key) and field 4 (iv) in bytes
         val keyHex = flat["f3_bytes"] as? String ?: return
-        val ivHex  = flat["f4_bytes"] as? String ?: flat["f3_bytes"] as? String ?: return
+        val ivHex = flat["f4_bytes"] as? String ?: flat["f3_bytes"] as? String ?: return
         if (keyHex.length != 32 || ivHex.length != 32) return
 
         val key = keyHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val iv  = ivHex.chunked(2).map  { it.toInt(16).toByte() }.toByteArray()
+        val iv = ivHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         PacketDecoder.sessionKey = key
-        PacketDecoder.sessionIv  = iv
+        PacketDecoder.sessionIv = iv
 
         val sk = SessionKey(
             timestamp = ts.format(Instant.now()),
-            keyHex    = keyHex.uppercase(),
-            ivHex     = ivHex.uppercase()
+            keyHex = keyHex.uppercase(),
+            ivHex = ivHex.uppercase()
         )
         CaptureRepository.addSessionKey(sk)
         Log.i(TAG, "🔑 Session key captured: ${keyHex.uppercase()}")
@@ -315,13 +335,18 @@ class CaptureVpnService : VpnService() {
     // Simple TCP/UDP forwarders (protect() bypasses the VPN)
     // ─────────────────────────────────────────────────────────
     private suspend fun forwardTcp(
-        dstIp: String, dstPort: Int, payload: ByteArray,
-        channel: String, output: FileOutputStream,
-        origPacket: ByteArray, ihl: Int,
-        srcIp: ByteArray, srcPort: Int
+        dstIp: String,
+        dstPort: Int,
+        payload: ByteArray,
+        channel: String,
+        output: FileOutputStream,
+        origPacket: ByteArray,
+        ihl: Int,
+        srcIp: ByteArray,
+        srcPort: Int
     ) {
         try {
-            val ch = java.nio.channels.SocketChannel.open()
+            val ch = SocketChannel.open()
             protect(ch.socket())
             ch.connect(InetSocketAddress(dstIp, dstPort))
             ch.write(ByteBuffer.wrap(payload))
@@ -335,14 +360,19 @@ class CaptureVpnService : VpnService() {
                 // Write response back through TUN (simplified — real impl needs IP header rebuild)
             }
             ch.close()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     private suspend fun forwardUdp(
-        dstIp: String, dstPort: Int, payload: ByteArray,
+        dstIp: String,
+        dstPort: Int,
+        payload: ByteArray,
         output: FileOutputStream,
-        origPacket: ByteArray, ihl: Int,
-        srcIp: ByteArray, srcPort: Int
+        origPacket: ByteArray,
+        ihl: Int,
+        srcIp: ByteArray,
+        srcPort: Int
     ) {
         try {
             val ch = DatagramChannel.open()
@@ -357,7 +387,8 @@ class CaptureVpnService : VpnService() {
                 scope.launch { decodeUdpPayload(resp, dstPort) }
             }
             ch.close()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     // ─────────────────────────────────────────────────────────
@@ -375,7 +406,8 @@ class CaptureVpnService : VpnService() {
             )
         }
         val pi = PendingIntent.getActivity(
-            this, 0,
+            this,
+            0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE
         )
@@ -393,6 +425,11 @@ class CaptureVpnService : VpnService() {
         ((buf[offset].toInt() and 0xFF) shl 8) or (buf[offset + 1].toInt() and 0xFF)
 
     // Simple session holders (extend for full stateful tracking)
-    inner class TcpSession { fun close() {} }
-    inner class UdpSession { fun close() {} }
+    inner class TcpSession {
+        fun close() {}
+    }
+
+    inner class UdpSession {
+        fun close() {}
+    }
 }
