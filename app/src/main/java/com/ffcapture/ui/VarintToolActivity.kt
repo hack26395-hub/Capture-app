@@ -4,10 +4,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.MenuItem
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.Toolbar
-import com.ffcapture.R
 import com.ffcapture.databinding.ActivityVarintToolBinding
 import com.ffcapture.decoder.PacketBuilder
 
@@ -86,24 +83,24 @@ class VarintToolActivity : AppCompatActivity() {
 
     private fun buildMarkInfo() {
         try {
-            val ownerId   = b.etMarkOwnerId.text.toString().toLong()
-            val tarPlay   = b.etMarkTarPlay.text.toString().toLong()
-            val mType     = b.etMarkType.text.toString().toInt()
-            val mFlag     = b.etMarkFlag.text.toString().toLong()
-            val sFlag     = b.etMarkScanFlag.text.toString().toLong()
+            val ownerId = b.etMarkOwnerId.text.toString().toLong()
+            val tarPlay = b.etMarkTarPlay.text.toString().toLong()
+            val mType = b.etMarkType.text.toString().toInt()
+            val mFlag = b.etMarkFlag.text.toString().toLong()
+            val sFlag = b.etMarkScanFlag.text.toString().toLong()
 
             val mark = PacketBuilder.MarkInfo(
-                tarPlayId      = tarPlay.toInt(),
-                markerType     = mType,
-                markFlag       = mFlag.toInt(),
+                tarPlayId = tarPlay.toInt(),
+                markerType = mType,
+                markFlag = mFlag.toInt(),
                 scannerMarkFlag = sFlag.toInt()
             )
             val payload = PacketBuilder.buildMarkInfo(ownerId.toInt(), listOf(mark))
 
             // Optionally serialize with header
-            val seq   = b.etMarkSeq.text.toString().toIntOrNull() ?: 0
+            val seq = b.etMarkSeq.text.toString().toIntOrNull() ?: 0
             val flags = b.etMarkFlags.text.toString().toIntOrNull() ?: 0
-            val full  = PacketBuilder.serializePacket(seq, 970, 0, flags, payload)
+            val full = PacketBuilder.serializePacket(seq, 970, 0, flags, payload)
 
             val sb = StringBuilder()
             sb.appendLine("── build_mark_info() ──")
@@ -112,10 +109,11 @@ class VarintToolActivity : AppCompatActivity() {
             sb.appendLine()
             sb.appendLine("── serialize_packet(seq=$seq, msg_id=970, sub=0, flags=$flags) ──")
             sb.appendLine("Full packet (${full.size}B):")
-            sb.appendLine(full.chunked(1).map { it[0] }
-                .chunked(16).joinToString("\n") { row ->
+            sb.appendLine(
+                full.toList().chunked(16).joinToString("\n") { row ->
                     row.joinToString(" ") { "%02x".format(it) }
-                })
+                }
+            )
             b.tvMarkResult.text = sb.toString()
         } catch (e: Exception) {
             b.tvMarkResult.text = "Error: ${e.message}"
@@ -123,7 +121,10 @@ class VarintToolActivity : AppCompatActivity() {
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == android.R.id.home) { finish(); return true }
+        if (item.itemId == android.R.id.home) {
+            finish()
+            return true
+        }
         return super.onOptionsItemSelected(item)
     }
 
