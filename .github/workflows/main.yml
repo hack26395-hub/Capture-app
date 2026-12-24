@@ -24,6 +24,10 @@ jobs:
           mkdir -p gradle/wrapper
           curl -fL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.7.0/gradle/wrapper/gradle-wrapper.jar
 
+      - name: Add missing library
+        run: |
+          printf "\ndependencies {\n    implementation 'androidx.activity:activity-ktx:1.7.2'\n}\n" >> app/build.gradle
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
